@@ -1,0 +1,9 @@
+name: local_example
+backend: local_files
+source: data/local_example
+left_id_col: left_id
+right_id_col: right_id
+left_text_col: name
+right_text_col: name
+
+
