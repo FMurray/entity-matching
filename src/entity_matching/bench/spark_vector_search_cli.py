@@ -122,6 +122,29 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
 
+    # Bundle/job YAML can't conditionally omit flags, so we allow "0" as a sentinel for
+    # optional numeric args.
+    if args.n_partitions is not None and int(args.n_partitions) <= 0:
+        args.n_partitions = None
+    if args.limit_queries is not None and int(args.limit_queries) <= 0:
+        args.limit_queries = None
+    # Optional string args: allow a sentinel for "unset".
+    if args.labels_table is not None and str(args.labels_table).strip() in (
+        "",
+        "__unset__",
+    ):
+        args.labels_table = None
+    if args.queries_table is not None and str(args.queries_table).strip() in (
+        "",
+        "__unset__",
+    ):
+        args.queries_table = None
+    if (
+        args.vector_search_kwargs is not None
+        and str(args.vector_search_kwargs).strip() == "__unset__"
+    ):
+        args.vector_search_kwargs = None
+
     # Spark is provided on clusters; locally this is useful with databricks-connect.
     spark = SparkSession.getActiveSession() or SparkSession.builder.getOrCreate()
 

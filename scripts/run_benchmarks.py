@@ -113,9 +113,75 @@ def _parse_args() -> argparse.Namespace:
         help="Only run bundle run (implies --execute).",
     )
     ap.add_argument(
+        "--benchmark",
+        choices=["locust-vs", "spark-vs"],
+        default=None,
+        help=(
+            "Which benchmark job to run. If omitted, uses --job-name (or its default). "
+            "Jobs are single-task to avoid interference."
+        ),
+    )
+    ap.add_argument(
         "--job-name",
-        default="entity-matching-benchmarks",
-        help="Job name to run (default: entity-matching-benchmarks).",
+        default=None,
+        help="Bundle job name to run (overrides --benchmark).",
+    )
+    ap.add_argument(
+        "--var",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Repeatable bundle variable override. Passed through to `databricks bundle deploy --var ...`.",
+    )
+
+    # Convenience flags for common benchmark knobs (translated into bundle vars).
+    ap.add_argument(
+        "--top-k",
+        type=int,
+        default=None,
+        help="Spark VS: top_k (sets var spark_top_k).",
+    )
+    ap.add_argument(
+        "--n-partitions",
+        type=int,
+        default=None,
+        help="Spark VS: partitions (sets var spark_n_partitions). Use 0 for Spark default.",
+    )
+    ap.add_argument(
+        "--spark-limit-queries",
+        type=int,
+        default=None,
+        help="Spark VS: limit queries (sets var spark_limit_queries). Use 0 for all.",
+    )
+    ap.add_argument(
+        "--locust-users",
+        type=int,
+        default=None,
+        help="Locust: users (sets var locust_users).",
+    )
+    ap.add_argument(
+        "--locust-spawn-rate",
+        type=float,
+        default=None,
+        help="Locust: spawn rate (sets var locust_spawn_rate).",
+    )
+    ap.add_argument(
+        "--locust-run-time",
+        default=None,
+        help="Locust: run time (sets var locust_run_time), e.g. 30s, 2m, 5m.",
+    )
+    ap.add_argument(
+        "--locust-processes",
+        default=None,
+        help="Locust: processes (sets var locust_processes). Use empty for single-process, -1 for auto.",
+    )
+    ap.add_argument(
+        "--locust-columns",
+        default=None,
+        help=(
+            "Locust: comma-separated columns to request from Vector Search responses "
+            "(sets var locust_columns). Omit to infer from the queries table schema."
+        ),
     )
     return ap.parse_args()
 
@@ -133,7 +199,7 @@ def main() -> None:
     # Required bundle vars
     vs_endpoint_name = _require(env, "VS_ENDPOINT_NAME")
     vs_index_name = _require(env, "VS_INDEX_NAME")
-    queries_table = _require(env, "QUERIES_TABLE")
+    queries_table = _optional(env, "QUERIES_TABLE", "")
     secret_scope = _require(env, "DATABRICKS_SECRET_SCOPE")
     sp_client_id_key = (
         _optional(env, "DATABRICKS_SP_CLIENT_ID_KEY", "sp_client_id").strip()
@@ -159,33 +225,76 @@ def main() -> None:
         or "dev"
     )
 
+    # Choose a single-task benchmark job (avoids interference).
+    job_name = (args.job_name or "").strip()
+    if not job_name:
+        if args.benchmark == "locust-vs":
+            job_name = "entity-matching-bench-locust-vs"
+        elif args.benchmark == "spark-vs":
+            job_name = "entity-matching-bench-spark-vs"
+        else:
+            # Back-compat-ish default: run Spark VS (safe single-task).
+            job_name = "entity-matching-bench-spark-vs"
+
+    # Collect bundle vars (env defaults + CLI overrides).
+    bundle_vars: dict[str, str] = {
+        "vs_endpoint_name": vs_endpoint_name,
+        "vs_index_name": vs_index_name,
+        "dataset_name": dataset_name,
+        "secret_scope": secret_scope,
+        "sp_client_id_key": sp_client_id_key,
+        "sp_client_secret_key": sp_client_secret_key,
+        "mlflow_experiment_name": mlflow_experiment,
+        "vs_payload_b64": vs_payload_b64,
+    }
+    # Avoid passing empty-string vars (the TF provider has been observed to crash when job
+    # parameters contain empty strings). Let databricks.yml defaults handle "unset".
+    if str(queries_table or "").strip():
+        bundle_vars["queries_table"] = str(queries_table).strip()
+    if str(labels_table or "").strip():
+        bundle_vars["labels_table"] = str(labels_table).strip()
+
+    # Convenience flags -> vars
+    if args.top_k is not None:
+        bundle_vars["spark_top_k"] = str(int(args.top_k))
+    if args.n_partitions is not None:
+        bundle_vars["spark_n_partitions"] = str(int(args.n_partitions))
+    if args.spark_limit_queries is not None:
+        bundle_vars["spark_limit_queries"] = str(int(args.spark_limit_queries))
+    if args.locust_users is not None:
+        bundle_vars["locust_users"] = str(int(args.locust_users))
+    if args.locust_spawn_rate is not None:
+        bundle_vars["locust_spawn_rate"] = str(float(args.locust_spawn_rate))
+    if args.locust_run_time is not None:
+        bundle_vars["locust_run_time"] = str(args.locust_run_time)
+    if args.locust_processes is not None:
+        bundle_vars["locust_processes"] = str(args.locust_processes)
+    if args.locust_columns is not None:
+        bundle_vars["locust_columns"] = str(args.locust_columns)
+
+    # Arbitrary `--var KEY=VALUE` overrides (last wins)
+    for raw in list(args.var or []):
+        s = str(raw).strip()
+        if not s:
+            continue
+        if "=" not in s:
+            raise SystemExit(f"--var must be KEY=VALUE (got: {raw!r})")
+        k, v = s.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if not k:
+            raise SystemExit(f"--var must be KEY=VALUE (got: {raw!r})")
+        bundle_vars[k] = v
+
     deploy_cmd: list[str] = [
         "databricks",
         "bundle",
         "deploy",
         "--target",
         target,
-        "--var",
-        f"vs_endpoint_name={vs_endpoint_name}",
-        "--var",
-        f"vs_index_name={vs_index_name}",
-        "--var",
-        f"queries_table={queries_table}",
-        "--var",
-        f"labels_table={labels_table}",
-        "--var",
-        f"dataset_name={dataset_name}",
-        "--var",
-        f"secret_scope={secret_scope}",
-        "--var",
-        f"sp_client_id_key={sp_client_id_key}",
-        "--var",
-        f"sp_client_secret_key={sp_client_secret_key}",
-        "--var",
-        f"mlflow_experiment_name={mlflow_experiment}",
-        "--var",
-        f"vs_payload_b64={vs_payload_b64}",
     ]
+    for k, v in bundle_vars.items():
+        deploy_cmd.extend(["--var", f"{k}={v}"])
 
     run_cmd: list[str] = [
         "databricks",
@@ -193,7 +302,7 @@ def main() -> None:
         "run",
         "--target",
         target,
-        args.job_name,
+        job_name,
     ]
 
     print("# Deploy command:\n" + _shell_join(deploy_cmd) + "\n")

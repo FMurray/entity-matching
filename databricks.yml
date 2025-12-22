@@ -27,11 +27,11 @@ variables:
     description: "Logical dataset name tag for benchmarking."
     default: "vector_search"
   queries_table:
-    description: "Unity Catalog table/view containing (id, embedding) for Spark VS bench."
-    default: "REQUIRED"
+    description: "UC table/view containing query embeddings (used by Spark VS and optionally Locust input generation). Leave empty to use other inputs."
+    default: "__unset__"
   labels_table:
     description: "Optional UC labels table for recall@k; leave empty to skip recall."
-    default: ""
+    default: "__unset__"
   secret_scope:
     description: "Databricks secret scope containing SP credentials."
     default: "REQUIRED"
@@ -48,16 +48,51 @@ variables:
     description: "Base64-encoded Vector Search query payload JSON for Locust."
     default: "e30="
 
+  # ---- Benchmark knobs (override via `databricks bundle deploy --var ...`) ----
+  locust_users:
+    description: "Locust: concurrent users."
+    default: "50"
+  locust_spawn_rate:
+    description: "Locust: user spawn rate (users/sec)."
+    default: "10"
+  locust_run_time:
+    description: "Locust: run time duration (e.g. 30s, 2m, 5m)."
+    default: "2m"
+  locust_processes:
+    description: "Locust: optional processes count. Set to empty to run single-process; '-1' to auto-detect."
+    default: "0"
+  locust_limit_queries:
+    description: "Locust: max query vectors pulled from queries_table when generating inputs."
+    default: "5000"
+  locust_inputs_per_file:
+    description: "Locust: number of payloads per generated input JSON file."
+    default: "200"
+  locust_num_results:
+    description: "Locust: num_results used when generating payloads from queries_table."
+    default: "10"
+  locust_columns:
+    description: "Locust: optional comma-separated list of columns to request."
+    default: "__unset__"
+
+  spark_top_k:
+    description: "Spark VS: top_k for Vector Search queries."
+    default: "10"
+  spark_n_partitions:
+    description: "Spark VS: partitions for Spark parallelism. Set to 0 to use Spark defaults."
+    default: "0"
+  spark_limit_queries:
+    description: "Spark VS: optional limit on number of queries. Set to 0 to use all."
+    default: "0"
+  spark_vector_search_kwargs:
+    description: "Spark VS: optional JSON object passed through to VS calls (e.g. filters). Leave empty to skip."
+    default: "{}"
+
 targets:
   dev:
     mode: development
     default: true
     workspace:
       host: https://fevm-forrest-serverless.cloud.databricks.com
-  dev-2:
-    mode: development
-    workspace:
-      host: https://e2-demo-field-eng.cloud.databricks.com
 
 resources:
   jobs:
@@ -79,24 +114,12 @@ resources:
               - ./dist/*.whl
 
     # Run benchmark wheels directly as jobs tasks.
-    entity-matching-benchmarks:
-      name: entity-matching-benchmarks
-
-      # Classic cluster option (for comparing serverless vs classic).
-      # job_clusters:
-      #   - job_cluster_key: classic_small
-      #     new_cluster:
-      #       spark_version: 15.4.x-scala2.12
-      #       node_type_id: i3.xlarge
-      #       num_workers: 2
-      #       data_security_mode: USER_ISOLATION
-            # Preferred pattern for true env vars on classic compute:
-            # spark_env_vars:
-            #   API_BASE_URL: "https://api.example.com"
-
+    # IMPORTANT: run benchmarks one-at-a-time to avoid interference.
+    # These jobs are intentionally single-task.
+    entity-matching-bench-locust-vs:
+      name: entity-matching-bench-locust-vs
       tasks:
-        # --- Locust (pure HTTP) benchmark ---
-        - task_key: locust_serverless_small
+        - task_key: locust_vs
           environment_key: bench-env
           python_wheel_task:
             package_name: entity_matching
@@ -117,98 +140,45 @@ resources:
               - --index-name
               - "${var.vs_index_name}"
               - --users
-              - "50"
+              - "${var.locust_users}"
               - --spawn-rate
-              - "10"
+              - "${var.locust_spawn_rate}"
               - --run-time
-              - "2m"
+              - "${var.locust_run_time}"
+              - --processes
+              - "${var.locust_processes}"
+              - --queries-table
+              - "${var.queries_table}"
+              - --limit-queries
+              - "${var.locust_limit_queries}"
+              - --inputs-per-file
+              - "${var.locust_inputs_per_file}"
+              - --num-results
+              - "${var.locust_num_results}"
+              - --columns
+              - "${var.locust_columns}"
               - --payload-b64
               - "${var.vs_payload_b64}"
               - --mlflow-experiment
               - "${var.mlflow_experiment_name}"
               - --mlflow-run-name
-              - "locust_serverless_small"
+              - "locust_vs"
               - --compute-type
               - "serverless"
 
-        - task_key: locust_serverless_large
-          environment_key: bench-env
-          python_wheel_task:
-            package_name: entity_matching
-            entry_point: entity-matching-locust-vs
-            parameters:
-              - --host
-              - "${workspace.host}"
-              - --workspace-url
-              - "${workspace.host}"
-              - --secret-scope
-              - "${var.secret_scope}"
-              - --sp-client-id-key
-              - "${var.sp_client_id_key}"
-              - --sp-client-secret-key
-              - "${var.sp_client_secret_key}"
-              - --endpoint-name
-              - "${var.vs_endpoint_name}"
-              - --index-name
-              - "${var.vs_index_name}"
-              - --users
-              - "200"
-              - --spawn-rate
-              - "50"
-              - --run-time
-              - "2m"
-              - --payload-b64
-              - "${var.vs_payload_b64}"
-              - --mlflow-experiment
-              - "${var.mlflow_experiment_name}"
-              - --mlflow-run-name
-              - "locust_serverless_large"
-              - --compute-type
-              - "serverless"
+      environments:
+        - environment_key: bench-env
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ./dist/*.whl
+              - locust>=2.32.9
+              - mlflow>=2.9
 
-        # - task_key: locust_classic_small
-        #   job_cluster_key: classic_small
-        #   python_wheel_task:
-        #     package_name: entity_matching
-        #     entry_point: entity-matching-locust-vs
-        #     parameters:
-        #       - --host
-        #       - "${workspace.host}"
-        #       - --workspace-url
-        #       - "${workspace.host}"
-        #       - --secret-scope
-        #       - "${var.secret_scope}"
-        #       - --sp-client-id-key
-        #       - "${var.sp_client_id_key}"
-        #       - --sp-client-secret-key
-        #       - "${var.sp_client_secret_key}"
-        #       - --endpoint-name
-        #       - "${var.vs_endpoint_name}"
-        #       - --index-name
-        #       - "${var.vs_index_name}"
-        #       - --users
-        #       - "50"
-        #       - --spawn-rate
-        #       - "10"
-        #       - --run-time
-        #       - "2m"
-        #       - --payload-b64
-        #       - "${var.vs_payload_b64}"
-        #       - --mlflow-experiment
-        #       - "${var.mlflow_experiment_name}"
-        #       - --mlflow-run-name
-        #       - "locust_classic_small"
-        #       - --compute-type
-        #       - "classic"
-        #   libraries:
-        #     - whl: ./dist/*.whl
-        #     - pypi:
-        #         package: "locust>=2.32.9"
-        #     - pypi:
-        #         package: "mlflow>=2.9"
-
-        # --- Spark benchmark (parallel VS queries) ---
-        - task_key: spark_vs_serverless_small
+    entity-matching-bench-spark-vs:
+      name: entity-matching-bench-spark-vs
+      tasks:
+        - task_key: spark_vs
           environment_key: bench-env
           python_wheel_task:
             package_name: entity_matching
@@ -230,86 +200,22 @@ resources:
               - "${var.sp_client_secret_key}"
               - --queries-table
               - "${var.queries_table}"
+              - --labels-table
+              - "${var.labels_table}"
               - --top-k
-              - "10"
+              - "${var.spark_top_k}"
               - --n-partitions
-              - "200"
+              - "${var.spark_n_partitions}"
+              - --limit-queries
+              - "${var.spark_limit_queries}"
+              - --vector-search-kwargs
+              - "${var.spark_vector_search_kwargs}"
               - --mlflow-experiment
               - "${var.mlflow_experiment_name}"
               - --mlflow-run-name
-              - "spark_vs_serverless_small"
+              - "spark_vs"
               - --compute-type
               - "serverless"
-
-        - task_key: spark_vs_serverless_large
-          environment_key: bench-env
-          python_wheel_task:
-            package_name: entity_matching
-            entry_point: entity-matching-spark-vs
-            parameters:
-              - --dataset-name
-              - "${var.dataset_name}"
-              - --endpoint-name
-              - "${var.vs_endpoint_name}"
-              - --index-name
-              - "${var.vs_index_name}"
-              - --workspace-url
-              - "${workspace.host}"
-              - --secret-scope
-              - "${var.secret_scope}"
-              - --sp-client-id-key
-              - "${var.sp_client_id_key}"
-              - --sp-client-secret-key
-              - "${var.sp_client_secret_key}"
-              - --queries-table
-              - "${var.queries_table}"
-              - --top-k
-              - "50"
-              - --n-partitions
-              - "800"
-              - --mlflow-experiment
-              - "${var.mlflow_experiment_name}"
-              - --mlflow-run-name
-              - "spark_vs_serverless_large"
-              - --compute-type
-              - "serverless"
-
-        # - task_key: spark_vs_classic_small
-        #   job_cluster_key: classic_small
-        #   python_wheel_task:
-        #     package_name: entity_matching
-        #     entry_point: entity-matching-spark-vs
-        #     parameters:
-        #       - --dataset-name
-        #       - "${var.dataset_name}"
-        #       - --endpoint-name
-        #       - "${var.vs_endpoint_name}"
-        #       - --index-name
-        #       - "${var.vs_index_name}"
-        #       - --workspace-url
-        #       - "${workspace.host}"
-        #       - --secret-scope
-        #       - "${var.secret_scope}"
-        #       - --sp-client-id-key
-        #       - "${var.sp_client_id_key}"
-        #       - --sp-client-secret-key
-        #       - "${var.sp_client_secret_key}"
-        #       - --queries-table
-        #       - "${var.queries_table}"
-        #       - --top-k
-        #       - "10"
-        #       - --n-partitions
-        #       - "200"
-        #       - --mlflow-experiment
-        #       - "${var.mlflow_experiment_name}"
-        #       - --mlflow-run-name
-        #       - "spark_vs_classic_small"
-        #       - --compute-type
-        #       - "classic"
-        #   libraries:
-        #     - whl: ./dist/*.whl
-        #     - pypi:
-        #         package: "mlflow>=2.9"
 
       environments:
         - environment_key: bench-env

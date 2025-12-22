@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import random
 import time
@@ -9,7 +10,36 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from locust import FastHttpUser, between, task  # type: ignore[import-not-found]
+from locust import FastHttpUser, between, events, task  # type: ignore[import-not-found]
+
+logger = logging.getLogger("entity_matching.bench.locustfile")
+
+
+@events.test_start.add_listener  # type: ignore[misc]
+def _on_test_start(environment, **kwargs) -> None:  # noqa: ANN001
+    logger.info(
+        "Locust test_start: runner=%s users=%s",
+        type(environment.runner).__name__,
+        getattr(environment.runner, "user_count", None),
+    )
+
+
+@events.test_stop.add_listener  # type: ignore[misc]
+def _on_test_stop(environment, **kwargs) -> None:  # noqa: ANN001
+    logger.info(
+        "Locust test_stop: runner=%s users=%s",
+        type(environment.runner).__name__,
+        getattr(environment.runner, "user_count", None),
+    )
+
+
+@events.quitting.add_listener  # type: ignore[misc]
+def _on_quitting(environment, **kwargs) -> None:  # noqa: ANN001
+    logger.info(
+        "Locust quitting: runner=%s users=%s",
+        type(environment.runner).__name__,
+        getattr(environment.runner, "user_count", None),
+    )
 
 
 def _env(name: str, default: str | None = None) -> str | None:
@@ -202,6 +232,7 @@ class DatabricksVectorSearchUser(FastHttpUser):
 
     def on_start(self) -> None:
         self._timeout_s = _float_env("VECTOR_SEARCH_TIMEOUT_S", 10.0)
+        logger.info("User on_start: timeout_s=%s", self._timeout_s)
 
         endpoint_name = _env("VECTOR_SEARCH_ENDPOINT_NAME")
         index_name = _env("VECTOR_SEARCH_INDEX_NAME")
@@ -219,6 +250,7 @@ class DatabricksVectorSearchUser(FastHttpUser):
             self._token = _OAuthToken(
                 access_token=token, expires_at_epoch_s=time.time() + 10**9
             )
+            logger.info("Auth mode: DATABRICKS_TOKEN (static bearer token)")
         else:
             workspace_url = _env("DATABRICKS_WORKSPACE_URL") or (self.host or "")
             sp_client_id = _env("DATABRICKS_SP_CLIENT_ID")
@@ -240,6 +272,13 @@ class DatabricksVectorSearchUser(FastHttpUser):
                 "scope": scope,
                 "token_path": token_path,
             }
+            logger.info(
+                "Auth mode: OAuth (workspace_url=%s token_path=%s scope=%s timeout_s=%s)",
+                workspace_url,
+                token_path,
+                scope,
+                self._timeout_s,
+            )
             self._token = _get_oauth_token(
                 workspace_url=workspace_url,
                 client_id=sp_client_id,
@@ -254,6 +293,7 @@ class DatabricksVectorSearchUser(FastHttpUser):
 
         if query_path_override:
             self._query_path = query_path_override
+            logger.info("Using VECTOR_SEARCH_QUERY_PATH override: %s", self._query_path)
         else:
             # Reduce "mysterious 404" failures across workspaces by probing a couple known routes.
             workspace_url_for_probe = _env("DATABRICKS_WORKSPACE_URL") or (
@@ -271,14 +311,14 @@ class DatabricksVectorSearchUser(FastHttpUser):
                 payload=_pick_payload(self._payload_spec),
                 timeout_s=self._timeout_s,
             )
+            logger.info("Selected query path: %s", self._query_path)
 
-        # Configure default headers for all requests.
-        self.client.headers.update(
-            {
-                "Authorization": f"Bearer {self._token.access_token}",
-                "Content-Type": "application/json",
-            }
-        )
+        # FastHttpUser's FastHttpSession does not expose a mutable `headers` attr in all
+        # Locust versions. Keep our own default headers and pass them per-request.
+        self._headers = {
+            "Authorization": f"Bearer {self._token.access_token}",
+            "Content-Type": "application/json",
+        }
 
         # Optional TLS verify control (FastHttpUser uses geventhttpclient; keep simple).
         if _bool_env("VECTOR_SEARCH_INSECURE_SKIP_VERIFY", False):
@@ -292,6 +332,7 @@ class DatabricksVectorSearchUser(FastHttpUser):
             return
         if not self._token.is_expiring_soon(skew_s=30.0):
             return
+        logger.info("Refreshing OAuth token (expiring soon)")
         self._token = _get_oauth_token(
             workspace_url=str(self._oauth["workspace_url"]),
             client_id=str(self._oauth["client_id"]),
@@ -300,18 +341,38 @@ class DatabricksVectorSearchUser(FastHttpUser):
             token_path=str(self._oauth["token_path"]),
             timeout_s=self._timeout_s,
         )
-        self.client.headers.update(
-            {"Authorization": f"Bearer {self._token.access_token}"}
-        )
+        self._headers["Authorization"] = f"Bearer {self._token.access_token}"
+
+    def on_stop(self) -> None:
+        logger.info("User on_stop")
 
     @task
     def query_vector_search(self) -> None:
         self._maybe_refresh_token()
         payload = _pick_payload(self._payload_spec)
         # `name=` groups all requests under a stable label in Locust stats.
-        self.client.post(
+        with self.client.get(
             self._query_path,
             json=payload,
-            name="vector_search.query",
+            catch_response=True,
+            headers=self._headers,
             timeout=self._timeout_s,
-        )
+            name="vector_search.query",
+        ) as response:
+            if response.status_code == 200:
+                response.success()
+            elif response.status_code in [429, 499]:
+                # if hearder Retry-After is set, wait for that amount of time
+                retry_after = (
+                    response.headers.get("Retry-After")
+                    or response.headers.get("retry-after")
+                    or "3"
+                )
+                time.sleep(int(retry_after))
+                response.failure(
+                    f"Query failed: {response.status_code} {response.headers} {response.text}"
+                )
+            else:
+                response.failure(
+                    f"Query failed: {response.status_code} {response.headers} {response.text}"
+                )

@@ -152,12 +152,15 @@ Notes:
 - If you already have a bearer token, you can skip OAuth by setting `DATABRICKS_TOKEN`.
 
 ## Databricks Asset Bundle: run benchmarks as `python_wheel_task` (serverless + classic)
-This repo’s bundle (`databricks.yml`) defines a job called **`entity-matching-benchmarks`** that runs:
-- **Locust Vector Search** (`entity-matching-locust-vs`)
-- **Spark Vector Search** (`entity-matching-spark-vs`)
+This repo’s bundle (`databricks.yml`) defines **single-task benchmark jobs** so runs don’t interfere
+with each other (Databricks Job tasks run in parallel by default).
 
-Each task logs params + metrics to **MLflow** (experiment name is configurable).
-This follows Databricks’ wheel-task approach: [Build a Python wheel file using Databricks Asset Bundles](https://docs.databricks.com/aws/en/dev-tools/bundles/python-wheel).
+Jobs:
+- **`entity-matching-bench-locust-vs`**: Locust Vector Search (`entity-matching-locust-vs`)
+- **`entity-matching-bench-spark-vs`**: Spark Vector Search (`entity-matching-spark-vs`)
+
+Each run logs params + metrics to **MLflow** (experiment name is configurable). This follows
+Databricks’ wheel-task approach: [Build a Python wheel file using Databricks Asset Bundles](https://docs.databricks.com/aws/en/dev-tools/bundles/python-wheel).
 
 ### Run
 
@@ -168,11 +171,15 @@ databricks bundle deploy --target dev \
   --var vs_endpoint_name="YOUR_ENDPOINT" \
   --var vs_index_name="YOUR_INDEX" \
   --var queries_table="catalog.schema.vs_queries" \
-  --var sp_client_id="..." \
-  --var sp_client_secret="..." \
+  --var secret_scope="YOUR_SECRET_SCOPE" \
+  --var sp_client_id_key="sp_client_id" \
+  --var sp_client_secret_key="sp_client_secret" \
   --var mlflow_experiment_name="/Shared/entity-matching/benchmarks"
 
-databricks bundle run --target dev entity-matching-benchmarks
+# Run ONE benchmark job at a time:
+databricks bundle run --target dev entity-matching-bench-spark-vs
+# or:
+databricks bundle run --target dev entity-matching-bench-locust-vs
 ```
 
 ### Helper: generate deploy/run commands from a `.env`
@@ -189,18 +196,38 @@ cp scripts/benchmarks.env.example .env
 3. Print the commands:
 
 ```bash
-python scripts/run_benchmarks.py
+python scripts/run_benchmarks.py --benchmark spark-vs
 ```
 
 4. Execute deploy + run:
 
 ```bash
-python scripts/run_benchmarks.py --execute
+python scripts/run_benchmarks.py --benchmark spark-vs --execute
 ```
 
 ### Notes
 - **Locust payload**: the helper script base64-encodes your JSON into `vs_payload_b64` to avoid `databricks bundle --var` parsing issues.
-- **Serverless vs classic**: the job includes tasks for both compute types to make comparisons easy.
+- **Selecting knobs**: prefer passing benchmark parameters as bundle vars via the helper script:
+
+```bash
+# Spark VS: override top_k and partitions
+python scripts/run_benchmarks.py --benchmark spark-vs \
+  --top-k 50 \
+  --n-partitions 200
+
+# Or pass arbitrary bundle vars (anything declared in databricks.yml):
+python scripts/run_benchmarks.py --benchmark spark-vs \
+  --var spark_top_k=50 \
+  --var spark_limit_queries=40000
+
+# Locust VS: override users/spawn rate/run time
+python scripts/run_benchmarks.py --benchmark locust-vs \
+  --locust-users 200 \
+  --locust-spawn-rate 50 \
+  --locust-run-time 5m
+```
+
+- **Serverless vs classic**: if you want to compare compute types, run jobs separately (and/or add classic-cluster variants); avoid running multiple benchmarks concurrently.
 - **Secrets**: for Databricks Jobs, the benchmark runners can fetch the service principal credentials from the secret store using `dbutils.secrets.get(scope, key)` (configure via bundle vars `secret_scope`, `sp_client_id_key`, `sp_client_secret_key`).
 
 

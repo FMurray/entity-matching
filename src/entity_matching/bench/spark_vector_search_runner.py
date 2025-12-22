@@ -49,7 +49,7 @@ class SparkVectorSearchBenchmarkConfig:
     # Columns in the input tables
     query_id_col: str = "id"
     query_vector_col: str = "embedding"
-    corpus_id_col: str = "id"
+    corpus_id_col: str = "monid"
     label_col: str | None = "label"
     positive_label: int = 1
 
@@ -58,7 +58,7 @@ class SparkVectorSearchBenchmarkConfig:
     n_partitions: int | None = None
 
     # Index response parsing / ID selection
-    index_id_col: str = "id"
+    index_id_col: str = "monid"
     index_columns: list[str] | None = None
 
     # ---- Optional: generate embeddings from a source table ----
