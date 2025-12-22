@@ -1,0 +1,10 @@
+left_table: "fins-ssa-sandbox.public.nc_voters_10k"
+right_table: "fins-ssa-sandbox.public.nc_voters_10k"
+# Optional:
+# labels_table: "fins-ssa-sandbox.public.nc_voters_labels"
+# cache_dir: "artifacts/cache"
+# sample_n: 100000
+# sample_fraction: 0.01
+# seed: 0
+
+

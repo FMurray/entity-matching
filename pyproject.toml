@@ -5,6 +5,8 @@ description = "Utilities for experimenting with entity matching methods and benc
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+  "databricks-connect~=17.3",
+  "databricks-vectorsearch>=0.63",
   "numpy>=1.26",
   "pandas>=2.2",
   "pyarrow>=15.0",
@@ -12,6 +14,10 @@ dependencies = [
   "rapidfuzz>=3.6",
   "scikit-learn>=1.5",
 ]
+
+[project.scripts]
+entity-matching-locust-vs = "entity_matching.bench.locust_vector_search_runner:main"
+entity-matching-spark-vs = "entity_matching.bench.spark_vector_search_cli:main"
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]
@@ -26,4 +32,10 @@ where = ["src"]
 [dependency-groups]
 dev = [
     "ipykernel>=7.1.0",
+]
+
+# Optional deps for running the pure-Python Locust Vector Search benchmark runner.
+bench = [
+    "locust>=2.32.9",
+    "mlflow>=2.9",
 ]

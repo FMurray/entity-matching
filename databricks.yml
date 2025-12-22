@@ -1,0 +1,328 @@
+# This is a Databricks asset bundle definition for entity-matching.
+# The Databricks extension requires databricks.yml configuration file.
+# See https://docs.databricks.com/dev-tools/bundles/index.html for documentation.
+
+bundle:
+  name: entity-matching
+
+# Build a wheel for python_wheel_task runs.
+# See: https://docs.databricks.com/aws/en/dev-tools/bundles/python-wheel
+artifacts:
+  default:
+    type: whl
+    build: uv build --wheel
+    path: .
+
+variables:
+  mlflow_experiment_name:
+    description: "MLflow experiment name for benchmark runs."
+    default: "/Shared/entity-matching/benchmarks"
+  vs_endpoint_name:
+    description: "Vector Search endpoint name."
+    default: "REQUIRED"
+  vs_index_name:
+    description: "Vector Search index name."
+    default: "REQUIRED"
+  dataset_name:
+    description: "Logical dataset name tag for benchmarking."
+    default: "vector_search"
+  queries_table:
+    description: "Unity Catalog table/view containing (id, embedding) for Spark VS bench."
+    default: "REQUIRED"
+  labels_table:
+    description: "Optional UC labels table for recall@k; leave empty to skip recall."
+    default: ""
+  secret_scope:
+    description: "Databricks secret scope containing SP credentials."
+    default: "REQUIRED"
+  sp_client_id_key:
+    description: "Secret key name for SP client id."
+    default: "sp_client_id"
+  sp_client_secret_key:
+    description: "Secret key name for SP client secret."
+    default: "sp_client_secret"
+  vs_payload_json:
+    description: "DEPRECATED (kept for compatibility). Prefer vs_payload_b64."
+    default: "{}"
+  vs_payload_b64:
+    description: "Base64-encoded Vector Search query payload JSON for Locust."
+    default: "e30="
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://fevm-forrest-serverless.cloud.databricks.com
+  dev-2:
+    mode: development
+    workspace:
+      host: https://e2-demo-field-eng.cloud.databricks.com
+
+resources:
+  jobs:
+    entity-matching-notebook-job:
+      name: entity-matching-notebook-job
+      tasks:
+        - task_key: entity-matching-notebook-job
+          notebook_task:
+            notebook_path: ./notebooks/02_databricks_remote.ipynb
+          environment_key: new-environment
+
+      environments:
+        - environment_key: new-environment
+          # Full documentation of this spec can be found at:
+          # https://docs.databricks.com/api/workspace/jobs/create#environments-spec
+          spec:
+            environment_version: '4'
+            dependencies: 
+              - ./dist/*.whl
+
+    # Run benchmark wheels directly as jobs tasks.
+    entity-matching-benchmarks:
+      name: entity-matching-benchmarks
+
+      # Classic cluster option (for comparing serverless vs classic).
+      # job_clusters:
+      #   - job_cluster_key: classic_small
+      #     new_cluster:
+      #       spark_version: 15.4.x-scala2.12
+      #       node_type_id: i3.xlarge
+      #       num_workers: 2
+      #       data_security_mode: USER_ISOLATION
+            # Preferred pattern for true env vars on classic compute:
+            # spark_env_vars:
+            #   API_BASE_URL: "https://api.example.com"
+
+      tasks:
+        # --- Locust (pure HTTP) benchmark ---
+        - task_key: locust_serverless_small
+          environment_key: bench-env
+          python_wheel_task:
+            package_name: entity_matching
+            entry_point: entity-matching-locust-vs
+            parameters:
+              - --host
+              - "${workspace.host}"
+              - --workspace-url
+              - "${workspace.host}"
+              - --secret-scope
+              - "${var.secret_scope}"
+              - --sp-client-id-key
+              - "${var.sp_client_id_key}"
+              - --sp-client-secret-key
+              - "${var.sp_client_secret_key}"
+              - --endpoint-name
+              - "${var.vs_endpoint_name}"
+              - --index-name
+              - "${var.vs_index_name}"
+              - --users
+              - "50"
+              - --spawn-rate
+              - "10"
+              - --run-time
+              - "2m"
+              - --payload-b64
+              - "${var.vs_payload_b64}"
+              - --mlflow-experiment
+              - "${var.mlflow_experiment_name}"
+              - --mlflow-run-name
+              - "locust_serverless_small"
+              - --compute-type
+              - "serverless"
+
+        - task_key: locust_serverless_large
+          environment_key: bench-env
+          python_wheel_task:
+            package_name: entity_matching
+            entry_point: entity-matching-locust-vs
+            parameters:
+              - --host
+              - "${workspace.host}"
+              - --workspace-url
+              - "${workspace.host}"
+              - --secret-scope
+              - "${var.secret_scope}"
+              - --sp-client-id-key
+              - "${var.sp_client_id_key}"
+              - --sp-client-secret-key
+              - "${var.sp_client_secret_key}"
+              - --endpoint-name
+              - "${var.vs_endpoint_name}"
+              - --index-name
+              - "${var.vs_index_name}"
+              - --users
+              - "200"
+              - --spawn-rate
+              - "50"
+              - --run-time
+              - "2m"
+              - --payload-b64
+              - "${var.vs_payload_b64}"
+              - --mlflow-experiment
+              - "${var.mlflow_experiment_name}"
+              - --mlflow-run-name
+              - "locust_serverless_large"
+              - --compute-type
+              - "serverless"
+
+        # - task_key: locust_classic_small
+        #   job_cluster_key: classic_small
+        #   python_wheel_task:
+        #     package_name: entity_matching
+        #     entry_point: entity-matching-locust-vs
+        #     parameters:
+        #       - --host
+        #       - "${workspace.host}"
+        #       - --workspace-url
+        #       - "${workspace.host}"
+        #       - --secret-scope
+        #       - "${var.secret_scope}"
+        #       - --sp-client-id-key
+        #       - "${var.sp_client_id_key}"
+        #       - --sp-client-secret-key
+        #       - "${var.sp_client_secret_key}"
+        #       - --endpoint-name
+        #       - "${var.vs_endpoint_name}"
+        #       - --index-name
+        #       - "${var.vs_index_name}"
+        #       - --users
+        #       - "50"
+        #       - --spawn-rate
+        #       - "10"
+        #       - --run-time
+        #       - "2m"
+        #       - --payload-b64
+        #       - "${var.vs_payload_b64}"
+        #       - --mlflow-experiment
+        #       - "${var.mlflow_experiment_name}"
+        #       - --mlflow-run-name
+        #       - "locust_classic_small"
+        #       - --compute-type
+        #       - "classic"
+        #   libraries:
+        #     - whl: ./dist/*.whl
+        #     - pypi:
+        #         package: "locust>=2.32.9"
+        #     - pypi:
+        #         package: "mlflow>=2.9"
+
+        # --- Spark benchmark (parallel VS queries) ---
+        - task_key: spark_vs_serverless_small
+          environment_key: bench-env
+          python_wheel_task:
+            package_name: entity_matching
+            entry_point: entity-matching-spark-vs
+            parameters:
+              - --dataset-name
+              - "${var.dataset_name}"
+              - --endpoint-name
+              - "${var.vs_endpoint_name}"
+              - --index-name
+              - "${var.vs_index_name}"
+              - --workspace-url
+              - "${workspace.host}"
+              - --secret-scope
+              - "${var.secret_scope}"
+              - --sp-client-id-key
+              - "${var.sp_client_id_key}"
+              - --sp-client-secret-key
+              - "${var.sp_client_secret_key}"
+              - --queries-table
+              - "${var.queries_table}"
+              - --top-k
+              - "10"
+              - --n-partitions
+              - "200"
+              - --mlflow-experiment
+              - "${var.mlflow_experiment_name}"
+              - --mlflow-run-name
+              - "spark_vs_serverless_small"
+              - --compute-type
+              - "serverless"
+
+        - task_key: spark_vs_serverless_large
+          environment_key: bench-env
+          python_wheel_task:
+            package_name: entity_matching
+            entry_point: entity-matching-spark-vs
+            parameters:
+              - --dataset-name
+              - "${var.dataset_name}"
+              - --endpoint-name
+              - "${var.vs_endpoint_name}"
+              - --index-name
+              - "${var.vs_index_name}"
+              - --workspace-url
+              - "${workspace.host}"
+              - --secret-scope
+              - "${var.secret_scope}"
+              - --sp-client-id-key
+              - "${var.sp_client_id_key}"
+              - --sp-client-secret-key
+              - "${var.sp_client_secret_key}"
+              - --queries-table
+              - "${var.queries_table}"
+              - --top-k
+              - "50"
+              - --n-partitions
+              - "800"
+              - --mlflow-experiment
+              - "${var.mlflow_experiment_name}"
+              - --mlflow-run-name
+              - "spark_vs_serverless_large"
+              - --compute-type
+              - "serverless"
+
+        # - task_key: spark_vs_classic_small
+        #   job_cluster_key: classic_small
+        #   python_wheel_task:
+        #     package_name: entity_matching
+        #     entry_point: entity-matching-spark-vs
+        #     parameters:
+        #       - --dataset-name
+        #       - "${var.dataset_name}"
+        #       - --endpoint-name
+        #       - "${var.vs_endpoint_name}"
+        #       - --index-name
+        #       - "${var.vs_index_name}"
+        #       - --workspace-url
+        #       - "${workspace.host}"
+        #       - --secret-scope
+        #       - "${var.secret_scope}"
+        #       - --sp-client-id-key
+        #       - "${var.sp_client_id_key}"
+        #       - --sp-client-secret-key
+        #       - "${var.sp_client_secret_key}"
+        #       - --queries-table
+        #       - "${var.queries_table}"
+        #       - --top-k
+        #       - "10"
+        #       - --n-partitions
+        #       - "200"
+        #       - --mlflow-experiment
+        #       - "${var.mlflow_experiment_name}"
+        #       - --mlflow-run-name
+        #       - "spark_vs_classic_small"
+        #       - --compute-type
+        #       - "classic"
+        #   libraries:
+        #     - whl: ./dist/*.whl
+        #     - pypi:
+        #         package: "mlflow>=2.9"
+
+      environments:
+        - environment_key: bench-env
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ./dist/*.whl
+              - locust>=2.32.9
+              - mlflow>=2.9
+
+
+  ## Optionally, there could be 'staging' or 'prod' targets here.
+  #
+  # prod:
+  #   workspace:
+  #     host: https://fe-vm-vdm-classic-hkbucz.cloud.databricks.com

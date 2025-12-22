@@ -47,3 +47,22 @@ class BenchmarkResult:
     artifacts: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class VectorBenchmarkResult:
+    """
+    Result for vector retrieval benchmarks (latency + recall).
+
+    Notes:
+    - `latencies_ms` is per-query latency (approximate if queries are executed in batches).
+    - `metrics` typically includes recall@k and latency percentiles.
+    """
+
+    dataset_name: str
+    index_name: str
+    top_k: int
+    params: dict[str, Any]
+    metrics: dict[str, float]
+    latencies_ms: list[float] | None = None
+    artifacts: dict[str, Any] | None = None
+
+

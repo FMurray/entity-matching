@@ -55,15 +55,29 @@ def load_dataset_config(config_path: str | Path) -> DatasetConfig:
     d = _read_yaml(p)
     repo_root = _find_repo_root(p.parent)
 
+    backend = str(d["backend"])
     source = str(d["source"])
-    source_path = Path(source)
-    if not source_path.is_absolute():
-        source_path = (repo_root / source_path).resolve()
+    # `source` semantics depend on backend:
+    # - local_files: a filesystem path (resolve relative to repo root for notebooks)
+    # - databricks_uc: either a filesystem path to a UC descriptor YAML OR a UC table name.
+    if backend == "local_files":
+        source_path = Path(source)
+        if not source_path.is_absolute():
+            source_path = (repo_root / source_path).resolve()
+        source = str(source_path)
+    elif backend == "databricks_uc":
+        # Only resolve as a path if it looks like a YAML path that exists locally.
+        # Otherwise keep it as-is (e.g. "catalog.schema.table").
+        maybe_path = Path(source)
+        if not maybe_path.is_absolute():
+            maybe_path = (repo_root / maybe_path).resolve()
+        if maybe_path.exists() and maybe_path.suffix.lower() in (".yaml", ".yml"):
+            source = str(maybe_path)
 
     return DatasetConfig(
         name=str(d["name"]),
-        backend=str(d["backend"]),
-        source=str(source_path),
+        backend=backend,
+        source=source,
         left_id_col=str(d["left_id_col"]),
         right_id_col=str(d["right_id_col"]),
         left_text_col=str(d.get("left_text_col", "name")),
